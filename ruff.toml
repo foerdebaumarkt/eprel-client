@@ -1,0 +1,6 @@
+line-length = 100
+target-version = "py312"
+
+[lint.per-file-ignores]
+# A vulture whitelist is a list of names written as bare expressions.
+"vulture_whitelist.py" = ["B018", "F821"]

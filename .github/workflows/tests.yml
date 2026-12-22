@@ -1,0 +1,121 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  suite:
+    # On Linux once for every Python version the package supports: the same
+    # list as the classifiers in pyproject.toml. On Windows and macOS for the
+    # oldest and the newest: what differs there is the system (paths, the
+    # console's encoding, zxing-cpp's wheel), not the Python version.
+    name: suite (${{ matrix.os }}, ${{ matrix.python }})
+    strategy:
+      # One run failing says nothing about the others; let each finish.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04]
+        python: ['3.12', '3.13', '3.14', '3.15']
+        include:
+          - {os: windows-2025, python: '3.12'}
+          - {os: windows-2025, python: '3.15'}
+          - {os: macos-26, python: '3.12'}
+          - {os: macos-26, python: '3.15'}
+    # GitHub-hosted only. A public repository must never run on a self-hosted
+    # runner: a pull request from a fork would execute its code there.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        # Windows too: every runner image carries bash.
+        shell: bash
+    steps:
+    # Decided here, not with paths: on the trigger: a required check whose
+    # workflow never starts leaves a pull request pending for good. A change
+    # the test suite does not read reports green in seconds.
+    - name: Decide whether the suite needs to run
+      id: relevant
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        # What the test suite reads: the package, the tests, the
+        # dependencies and config that install and configure pytest, and
+        # what tests/test_release.py checks (the release tools, the
+        # changelog and the release workflow).
+        PATTERN='^(src/|tests/|tools/|pyproject\.toml|pytest\.ini|uv\.lock|CHANGELOG\.md|\.github/workflows/(tests|release)\.yml)'
+        case "${{ github.event_name }}" in
+          pull_request)
+            FILES="$(gh api --paginate \
+              "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
+              --jq '.[] | .filename, .previous_filename // empty')" ;;
+          push)
+            # The push that creates a branch has no commit before it to
+            # compare with: everything is new. The compare API lists at most
+            # 300 files; a bigger push runs.
+            if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+              FILES='*'
+            else
+              FILES="$(gh api \
+                "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" \
+                --jq 'if (.files | length) < 300 then .files[] | .filename, .previous_filename // empty else "*" end')"
+            fi ;;
+          *)
+            FILES='*' ;;
+        esac
+        # No grep -q: grep reads all its input, so nothing upstream dies of
+        # SIGPIPE, and the files that start the run land in the log.
+        if [ "$FILES" = '*' ] || printf '%s\n' "$FILES" | grep -E "$PATTERN"; then
+          echo "run=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "Touches nothing the test suite reads; reporting green without running it."
+          echo "run=false" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      if: steps.relevant.outputs.run == 'true'
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      if: steps.relevant.outputs.run == 'true'
+      with:
+        python-version: ${{ matrix.python }}
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      if: steps.relevant.outputs.run == 'true'
+      with:
+        # The uv locked in uv.lock (dev group), which Dependabot moves.
+        # Without it setup-uv fetches the newest uv on every run.
+        version-file: uv.lock
+    # Tests what is locked: --locked fails on a uv.lock that no longer matches
+    # pyproject.toml, instead of quietly resolving something else.
+    - name: Install from uv.lock
+      if: steps.relevant.outputs.run == 'true'
+      env:
+        # The interpreter set up above, not one uv would pick or download.
+        UV_PYTHON: ${{ matrix.python }}
+      run: uv sync --locked --all-extras
+    # Through uv: the environment's interpreter lies under .venv/bin on Linux
+    # and macOS, and under .venv\Scripts on Windows.
+    - name: Tests
+      if: steps.relevant.outputs.run == 'true'
+      run: uv run --no-sync python -m pytest
+
+  # The one check main requires: it names no Python version, so the matrix
+  # can change without the ruleset. always(): a failed or cancelled suite
+  # must fail this job, not skip it, since a skipped check counts as passed.
+  pytest:
+    needs: suite
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+    - name: Every version passed
+      env:
+        RESULT: ${{ needs.suite.result }}
+      run: |
+        echo "suite: $RESULT"
+        test "$RESULT" = success

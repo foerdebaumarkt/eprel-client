@@ -1,0 +1,45 @@
+# Version updates once a week. A release has to be public for three days
+# before it is proposed (cooldown), the same wait [tool.uv] exclude-newer
+# holds when the lock is resolved by hand. Minor and patch updates of one
+# ecosystem arrive as one pull request; a major stays on its own.
+#
+# Minor and patch updates merge by themselves once every required check is
+# green (.github/workflows/dependabot-auto-merge.yml); a major waits for a
+# person.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    # A requirement in pyproject.toml changes only when the new release falls
+    # outside it. This is a library: raising the floor of a dependency, or of
+    # setuptools in [build-system], with every release would shut out users
+    # of older versions for no reason, and uv.lock already moves to the new
+    # one. The exact pins of the dev tools still move with each release.
+    versioning-strategy: increase-if-necessary
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 3
+    groups:
+      python-non-major:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 3
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 3
+    groups:
+      actions-non-major:
+        update-types: ["minor", "patch"]

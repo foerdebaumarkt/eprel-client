@@ -1,0 +1,84 @@
+name: Dependabot auto-merge
+
+# Turns on GitHub's auto-merge for Dependabot's minor and patch updates, so
+# they merge by themselves once every check the ruleset requires is green. A
+# major waits for a person. A merge releases nothing: a release is a step of
+# its own.
+#
+# pull_request, not pull_request_target: a pull request from a fork gets a
+# read-only token, and this job does not run for it. It runs only for pull
+# requests Dependabot opened, checks nothing out and runs no code from them,
+# and it uses no action: the organisation allows only listed ones, and a job
+# with write permissions on a public repository is better off without.
+# The write permissions below are what turning on auto-merge needs; GitHub
+# grants them to a Dependabot pull request only because the job names them.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # GitHub-hosted only, like every job here.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Turn on auto-merge for a minor or patch update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          commits="repos/$REPO/pulls/$PR_NUMBER/commits"
+          # Every commit has to be Dependabot's. A commit pushed by a person, or
+          # a merge from "Update branch", leaves the pull request to a person.
+          authors="$(gh api --paginate "$commits" --jq '.[].author.login // "unknown"' | sort -u)"
+          if [ "$authors" != "dependabot[bot]" ]; then
+            echo "Not only Dependabot's commits (${authors//$'\n'/ }); leaving it to a person."
+            exit 0
+          fi
+          # Dependabot lists every dependency it updates in the commit message,
+          # each with its update-type; a grouped pull request lists several.
+          types="$(gh api --paginate "$commits" --jq '.[].commit.message' \
+            | sed -n 's/^ *update-type: //p' | sort -u)"
+          # Its pre-commit updates carry no update-type. They update one hook,
+          # "Bump <hook> from <old> to <new>"; the same major (v dropped) counts
+          # as a minor or patch update.
+          if [ -z "$types" ]; then
+            if [[ "$PR_TITLE" =~ \ from\ v?([0-9]+)\.[^\ ]*\ to\ v?([0-9]+)\.[^\ ]*$ ]] \
+              && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ]; then
+              types="version-update:semver-minor"
+            else
+              echo "No update-type and no readable version change; leaving it to a person."
+              exit 0
+            fi
+          fi
+          echo "Update types: ${types//$'\n'/ }"
+          for type in $types; do
+            case "$type" in
+              version-update:semver-minor|version-update:semver-patch) ;;
+              *) echo "A $type update waits for a person."; exit 0 ;;
+            esac
+          done
+          # GitHub turns auto-merge on only while a required check is still
+          # running. When every one is green already, it refuses ("clean status"),
+          # and the pull request is merged at once, which is what auto-merge does.
+          if ! out="$(gh pr merge --auto --squash "$PR_URL" 2>&1)"; then
+            if [[ "$out" == *"clean status"* ]]; then
+              echo "Every required check is green already; merging now."
+              gh pr merge --squash "$PR_URL"
+              exit 0
+            fi
+            echo "$out" >&2
+            exit 1
+          fi
+          echo "$out"

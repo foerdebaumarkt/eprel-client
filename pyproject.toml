@@ -1,0 +1,109 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eprel-client"
+version = "0.1.0"
+description = "Client for EPREL, the EU product registry for energy labelling, and a reader for the registration number in an energy label's QR code"
+readme = "README.md"
+authors = [{ name = "Förde-Baumarkt Holger Claussen GmbH & Co. KG", email = "service@foerde-baumarkt.de" }]
+# Every Python version still maintained upstream, from 3.12 on. The
+# classifiers name each one, and the test matrix in .github/workflows/tests.yml
+# runs each.
+requires-python = ">=3.12"
+keywords = ["EPREL", "energy label", "EU", "ecodesign", "QR code", "light sources"]
+# No licence classifier: the licence is the SPDX expression under `license`
+# below, and the packaging standard (PEP 639) refuses both together.
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Topic :: Software Development :: Libraries",
+  "Typing :: Typed",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+]
+dependencies = [
+  "requests>=2.32,<3",
+  # The retries are urllib3's Retry on the session's adapter, with jitter and
+  # a ceiling on Retry-After.
+  "urllib3>=2.8,<3",
+]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+
+[project.optional-dependencies]
+# Reading the QR code of a label image: Pillow opens it, zxing-cpp reads the
+# code. Both come as wheels for Linux, macOS and Windows, so nothing has to be
+# installed by the system. Upper bound on zxing-cpp: the next major is a
+# decision.
+qr = ["Pillow>=11", "zxing-cpp>=3.2,<4"]
+
+[project.scripts]
+eprel = "eprel_client.cli:main"
+
+[project.urls]
+Changelog = "https://github.com/foerdebaumarkt/eprel-client/blob/main/CHANGELOG.md"
+Source = "https://github.com/foerdebaumarkt/eprel-client"
+Issues = "https://github.com/foerdebaumarkt/eprel-client/issues"
+
+[dependency-groups]
+# Development tooling, locked in uv.lock and pinned exactly: with a range, CI
+# would install each new release on its own and a tool's breaking change would
+# fail an unrelated pull request. Dependabot proposes each release. ruff, mypy
+# and vulture carry the same versions as their hooks in
+# .pre-commit-config.yaml.
+dev = [
+  "ruff==0.17.8",
+  "mypy==2.5.0",
+  "vulture==2.16",
+  "pytest==9.2.0",
+  "pip-licenses==6.0.2",
+  "types-requests==2.33.0.20261030",
+  # Checks the built distributions before a release (make dist).
+  "twine==7.0.0",
+  # The uv that CI installs: setup-uv reads it from uv.lock (version-file),
+  # so Dependabot moves it like any other locked package.
+  "uv==0.14.0",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+# py.typed tells a type checker in a program that uses the package to read
+# its annotations.
+eprel_client = ["py.typed"]
+
+[tool.vulture]
+# src/ and any scripts, deliberately without tests/: a function whose only
+# caller is its own test then has no caller at all and gets reported. With
+# tests/ in this list it would look used, which is how such code survives --
+# coverage counts a test as an execution, so it even reads as fully covered.
+# Add every other directory that holds callers (scripts/, utility/, ...), or
+# their code will be reported as dead.
+paths = ["src", "vulture_whitelist.py"]
+# 60, because that is where vulture reports an unused *function*. At 80 it
+# only states what it is certain of -- unused imports, unreachable code, dead
+# variables -- and ruff already catches most of that, so a gate at 80 lets an
+# uncalled function straight through. Tried and measured, not assumed.
+#
+# 60 also guesses. In a repo that starts here the guesses are few; in one that
+# adopts this later, run `vulture --make-whitelist` once and commit the result
+# as a baseline, so the gate speaks only about code written from then on.
+min_confidence = 60
+sort_by_size = true
+
+[tool.uv]
+# uv resolves only files that have been public for three days, so a hijacked
+# release is usually pulled before it can reach the lock. Dependabot waits the
+# same three days before it proposes an update (.github/dependabot.yml).
+exclude-newer = "3 days"

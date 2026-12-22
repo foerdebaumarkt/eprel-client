@@ -1,0 +1,173 @@
+name: release
+
+# A release is a tag v<version> on main (docs/releasing.md). From it this
+# workflow builds the package, publishes it on the Python Package Index and
+# creates the GitHub release.
+#
+# Nothing leaves the repository while it is private: the job that publishes
+# (pypi) runs only for a public repository. A private one gets the GitHub
+# release with the built files and nothing else.
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+# Each job names what it needs; none inherits more.
+permissions: {}
+
+# One release at a time, and never cancelled halfway: a package once on the
+# index cannot be taken back.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check
+    # GitHub-hosted only. A public repository must never run on a self-hosted
+    # runner: a pull request from a fork would execute its code there.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      public: ${{ steps.visibility.outputs.public }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        # The whole history: the tag has to lie on main.
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.14'
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        # The uv locked in uv.lock (dev group), which Dependabot moves.
+        version-file: uv.lock
+        # No cache: a release builds what it publishes from nothing a
+        # pull request could have left in a shared cache.
+        enable-cache: false
+    - name: Install from uv.lock
+      env:
+        UV_PYTHON: '3.14'
+      run: uv sync --locked --all-extras
+    # Before anything is built: the tag is the package's version and the
+    # changelog has its section (tools/release.py). A tag that fails here
+    # releases nothing.
+    - name: Check the tag
+      id: tag
+      env:
+        TAG: ${{ github.ref_name }}
+      run: |
+        set -euo pipefail
+        .venv/bin/python tools/release.py check "$TAG"
+        if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          echo "::error::not released: the tag $TAG is not on main"
+          exit 1
+        fi
+        echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+    # Asked of GitHub at the moment of the release, not taken from the
+    # event: the job that publishes runs on this answer.
+    - name: Ask whether the repository is public
+      id: visibility
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+        if [ "$private" = "false" ]; then
+          echo "public=true" >> "$GITHUB_OUTPUT"
+          echo "The repository is public: the package is published." >> "$GITHUB_STEP_SUMMARY"
+        else
+          echo "public=false" >> "$GITHUB_OUTPUT"
+          echo "The repository is private: only the GitHub release is created. Nothing goes to the package index." >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Tests
+      run: .venv/bin/python -m pytest
+    - name: Source distribution and wheel
+      run: make dist
+    - name: Installed package
+      run: make package-check
+    - name: Release notes
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+      run: |
+        set -euo pipefail
+        mkdir -p build/notes
+        .venv/bin/python tools/release.py notes "$VERSION" > build/notes/notes.md
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: dist
+        path: build/release/
+        if-no-files-found: error
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: notes
+        path: build/notes/
+        if-no-files-found: error
+
+  pypi:
+    name: Publish on the Python Package Index
+    needs: build
+    # Both have to say public: GitHub's answer in the build job and the event
+    # that started the run.
+    if: needs.build.outputs.public == 'true' && github.event.repository.private == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # Trusted publishing: the index takes the package from this workflow in
+    # this environment of this repository, by a short-lived token GitHub
+    # signs. No password or API token is stored anywhere.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/eprel-client/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: dist
+        path: dist
+    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  release:
+    name: GitHub release
+    # After the index, so that a release never names a package that is not
+    # there; in a private repository the index is skipped and the release is
+    # created all the same.
+    needs: [build, pypi]
+    if: always() && needs.build.result == 'success' && (needs.pypi.result == 'success' || needs.pypi.result == 'skipped')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: dist
+        path: dist
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: notes
+        path: notes
+    - name: Create the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        VERSION: ${{ needs.build.outputs.version }}
+      # A re-run finds the release its first attempt created: it uploads the
+      # files again over the ones there and leaves the text as it is.
+      run: |
+        set -euo pipefail
+        if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+        else
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "eprel-client ${VERSION}" \
+            --notes-file notes/notes.md \
+            dist/*
+        fi

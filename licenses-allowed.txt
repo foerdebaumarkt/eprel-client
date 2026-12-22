@@ -1,0 +1,30 @@
+# Licences a dependency may have, one per line, spelled as the package states
+# it. `make licenses` fails on any installed package whose licence is not
+# listed here, so a new dependency -- or an old one that changes its licence --
+# is looked at before it is merged.
+#
+# Listed are licences that put no condition on this project's own licence.
+# A copyleft licence (GPL, AGPL, LGPL, ...) is not added without deciding
+# what it means for the licence in pyproject.toml.
+#
+# Packages do not agree on spelling; add the spelling a package uses rather
+# than loosening the match.
+Apache-2.0
+Apache-2.0 OR BSD-2-Clause
+BSD-2-Clause
+BSD-3-Clause
+MIT
+MIT License
+MIT OR Apache-2.0
+Mozilla Public License 2.0 (MPL 2.0)
+PSF-2.0
+Apache Software License
+MIT-CMU
+# Development tools only (twine checks the built distributions before a
+# release): docutils, which renders the README for it, names three licences
+# (public domain, BSD, and the GPL for single files) and passes on BSD. On
+# Linux twine's keyring brings cryptography, which offers Apache-2.0 or
+# BSD-3-Clause, and cffi, which is MIT-0 (MIT No Attribution).
+BSD License
+Apache-2.0 OR BSD-3-Clause
+MIT-0

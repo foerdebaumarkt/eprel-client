@@ -1,0 +1,35 @@
+name: licenses
+
+# Every dependency's licence against licenses-allowed.txt. A dependency with a
+# licence nobody has looked at fails here, whoever brings it in.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  licenses:
+    # GitHub-hosted only. A public repository must never run on a self-hosted
+    # runner: a pull request from a fork would execute its code there.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: '3.14'
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        # The uv locked in uv.lock (dev group), which Dependabot moves.
+        # Without it setup-uv fetches the newest uv on every run.
+        version-file: uv.lock
+    - name: Install from uv.lock
+      run: uv sync --locked --all-extras
+    - name: Check the licences
+      run: make licenses
